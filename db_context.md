@@ -144,6 +144,7 @@
 | `wholesale_price` | `numeric` |  Nullable |
 | `stock_defective` | `int4` |  |
 | `cost_price_usd` | `numeric` |  Nullable |
+| `barcode` | `text` |  Nullable |
 
 ## Table `user_roles`
 
@@ -505,6 +506,7 @@
 | `store_credit_usd` | `numeric` |  |
 | `store_credit_amount_ars` | `numeric` |  Nullable |
 | `original_inventory_unit_id` | `int8` |  Nullable |
+| `warranty_sale_id` | `int8` |  Nullable |
 
 ## Table `aftersales_devices`
 
@@ -680,6 +682,9 @@
 | `received_at` | `timestamptz` |  |
 | `applied_at` | `timestamptz` |  Nullable |
 | `created_by` | `uuid` |  Nullable |
+| `forfeited_at` | `timestamptz` |  Nullable |
+| `released_at` | `timestamptz` |  Nullable |
+| `release_reason` | `text` |  Nullable |
 
 ## RLS Policies
 

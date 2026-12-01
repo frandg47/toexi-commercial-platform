@@ -60,6 +60,7 @@ import {
   IconDotsVertical,
   IconRefresh,
   IconDownload,
+  IconSearch,
   IconShieldCheck,
 } from "@tabler/icons-react";
 import { generateSalePDF } from "@/utils/generateSalePDF";
@@ -452,7 +453,9 @@ export function SalesList() {
     end_date: "",
     seller_id: "",
     status: "",
+    sale_id: "",
   });
+  const [saleIdSearch, setSaleIdSearch] = useState("");
 
   // 📌 Fecha inicial (mes actual)
   const getDefaultMonthRange = () => {
@@ -1390,6 +1393,44 @@ export function SalesList() {
             Actualizar
           </Button>
         </div>
+
+        <form
+          className="flex w-full gap-2 md:col-span-2 md:justify-start"
+          onSubmit={(event) => {
+            event.preventDefault();
+            setPage(1);
+            setFilters((current) => ({
+              ...current,
+              sale_id: saleIdSearch.trim(),
+            }));
+          }}
+        >
+          <Input
+            value={saleIdSearch}
+            onChange={(event) =>
+              setSaleIdSearch(event.target.value.replace(/\D/g, ""))
+            }
+            inputMode="numeric"
+            placeholder="Buscar por ID de venta"
+            aria-label="Buscar por ID de venta"
+            className="w-full md:max-w-xs"
+          />
+          <Button type="submit" variant="outline" disabled={refreshing}>
+            <IconSearch className="h-4 w-4" />
+          </Button>
+          {filters.sale_id && (
+            <Button
+              type="button"
+              onClick={() => {
+                setSaleIdSearch("");
+                setPage(1);
+                setFilters((current) => ({ ...current, sale_id: "" }));
+              }}
+            >
+              Limpiar
+            </Button>
+          )}
+        </form>
       </div>
 
       {/* Filtro por vendedor */}
