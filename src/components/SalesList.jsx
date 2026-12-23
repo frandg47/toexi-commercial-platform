@@ -868,79 +868,10 @@ export function SalesList() {
     if (!confirmCancelSale) return;
     try {
       setConfirmCancelProcessing(true);
-
-      // Fetch sale items to return stock
-      const { data: saleItems, error: itemsErr } = await supabase
-        .from("sale_items")
-        .select("id, variant_id, quantity")
-        .eq("sale_id", confirmCancelSale.sale_id);
-
-      if (itemsErr) throw itemsErr;
-
-      // Return stock per item
-      for (const item of saleItems || []) {
-        if (item.variant_id) {
-          // Increment variant stock
-          const { data: variant, error: vErr } = await supabase
-            .from("product_variants")
-            .select("stock")
-            .eq("id", item.variant_id)
-            .single();
-          if (vErr) throw vErr;
-
-          const { error: upErr } = await supabase
-            .from("product_variants")
-            .update({ stock: (variant?.stock || 0) + item.quantity })
-            .eq("id", item.variant_id);
-          if (upErr) throw upErr;
-        }
-
-        // For serial-tracked items: reset inventory_units linked via sale_item_imeis
-        const { data: imeis } = await supabase
-          .from("sale_item_imeis")
-          .select("inventory_unit_id")
-          .eq("sale_item_id", item.id);
-
-        for (const row of imeis || []) {
-          const { error: iuErr } = await supabase
-            .from("inventory_units")
-            .update({
-              status: "available",
-              sale_id: null,
-              sale_item_id: null,
-              sold_at: null,
-              returned_at: new Date().toISOString(),
-            })
-            .eq("id", row.inventory_unit_id);
-          if (iuErr) throw iuErr;
-
-          const { error: evErr } = await supabase
-            .from("inventory_unit_events")
-            .insert({
-              inventory_unit_id: row.inventory_unit_id,
-              event_type: "sale_cancelled",
-              from_status: "sold",
-              to_status: "available",
-              notes: `Venta #${confirmCancelSale.sale_id} cancelada`,
-            });
-          if (evErr) throw evErr;
-        }
-      }
-
-      // Eliminar unidad recibida por canje si se eligió
-      if (deleteCanjeUnit && canjeReceivedUnits.length > 0) {
-        const { error: canjeErr } = await supabase.rpc(
-          "remove_canje_received_units",
-          { p_sale_id: confirmCancelSale.sale_id },
-        );
-        if (canjeErr) throw canjeErr;
-      }
-
-      // Update sale status
-      const { error } = await supabase
-        .from("sales")
-        .update({ status: "cancelado" })
-        .eq("id", confirmCancelSale.sale_id);
+      const { error } = await supabase.rpc("cancel_pending_sale", {
+        p_sale_id: confirmCancelSale.sale_id,
+        p_delete_canje_unit: deleteCanjeUnit,
+      });
       if (error) throw error;
 
       toast.success("Venta cancelada correctamente y stock devuelto");
