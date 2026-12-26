@@ -193,7 +193,7 @@ export default function CashRegisterHistoryPanel() {
 
     setCloseLoading(true);
     try {
-      const { error } = await supabase.rpc("close_cash_register", {
+      const { error } = await supabase.rpc("close_cash_register_atomic", {
         p_register_id: closeRegisterData.register.id,
         p_closed_amounts: amounts,
         p_notes: notes,

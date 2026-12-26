@@ -17,6 +17,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { toast } from "sonner";
 import { IconDownload } from "@tabler/icons-react";
 import { generateCashRegisterPDF } from "@/utils/generateCashRegisterPDF";
+import { isMovementAvailable } from "@/utils/cashAccountBalances";
 
 const formatARS = (n) =>
   new Intl.NumberFormat("es-AR", {
@@ -47,19 +48,6 @@ const CURRENCIES = ["ARS", "USD", "USDT"];
 
 const THRESHOLDS = { ARS: 3000, USD: 5, USDT: 5 };
 
-const todayDateKey = () =>
-  new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Argentina/Buenos_Aires",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(new Date());
-
-const isMovementAvailable = (movement) => {
-  if (movement?.accreditation_status !== "pending") return true;
-  return Boolean(movement.available_on && movement.available_on <= todayDateKey());
-};
-
 export default function DialogCloseCashRegister({
   open,
   onOpenChange,
@@ -70,7 +58,6 @@ export default function DialogCloseCashRegister({
   exchangeRate,
   usdtRate,
   accountMovements = [],
-  onSyncEfectivo,
   efectivoAccounts = [],
 }) {
   const cashAccountIds = useMemo(
@@ -386,18 +373,7 @@ export default function DialogCloseCashRegister({
         differencePerCurrency:
           result.register?.difference_per_currency || perCurrencyDiffs,
       });
-      toast.success("Caja cerrada correctamente");
-
-      if (onSyncEfectivo) {
-        const syncResult = await onSyncEfectivo(amounts, register.id);
-        if (syncResult?.ok) {
-          toast.success("Cuentas de efectivo sincronizadas");
-        } else {
-          toast.warning(
-            "La caja se cerró pero hubo un error sincronizando las cuentas de efectivo",
-          );
-        }
-      }
+      toast.success("Caja cerrada y cuentas de efectivo sincronizadas");
     } else {
       toast.error(result?.error || "No se pudo cerrar la caja");
     }
@@ -418,11 +394,17 @@ export default function DialogCloseCashRegister({
   };
 
   const handleClose = () => {
+    if (loading) return;
     setCountedCash({ ARS: "", USD: "", USDT: "" });
     setVerifiedOperations({});
     setNotes("");
     setClosedResult(null);
     onOpenChange(false);
+  };
+
+  const handleDialogOpenChange = (nextOpen) => {
+    if (loading) return;
+    onOpenChange(nextOpen);
   };
 
   if (!register) return null;
@@ -483,7 +465,7 @@ export default function DialogCloseCashRegister({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
       <DialogContent className="!w-[auto] !max-w-[90vw] flex max-h-[85vh] flex-col p-4 sm:p-6 overflow-auto">
         <DialogHeader>
           <DialogTitle>Cerrar Caja Diaria</DialogTitle>

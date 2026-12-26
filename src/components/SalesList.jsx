@@ -64,6 +64,7 @@ import {
   IconShieldCheck,
 } from "@tabler/icons-react";
 import { generateSalePDF } from "@/utils/generateSalePDF";
+import SaleRefundEditor from "@/components/SaleRefundEditor";
 
 const AR_TIMEZONE = "America/Argentina/Buenos_Aires";
 const AR_OFFSET = "-03:00";
@@ -235,6 +236,10 @@ export function SalesList() {
   const [cancelingProcess, setCancelingProcess] = useState(false);
   const [canjeReceivedUnits, setCanjeReceivedUnits] = useState([]);
   const [deleteCanjeUnit, setDeleteCanjeUnit] = useState(true);
+  const [cancelSalePayments, setCancelSalePayments] = useState([]);
+  const [cancelRefundLines, setCancelRefundLines] = useState([]);
+  const [refundDecisionComplete, setRefundDecisionComplete] = useState(false);
+  const [currentOpenRegister, setCurrentOpenRegister] = useState(null);
   const transitioningToBucketRef = useRef(false);
 
   // 📌 Estados para cancelar venta (solo ocultar de caja)
@@ -546,7 +551,7 @@ export function SalesList() {
         supabase
           .from("accounts")
           .select(
-            "id, name, currency, is_reference_capital, is_efectivo, is_caja_virtual",
+            "id, name, currency, is_reference_capital, is_efectivo, is_caja_virtual, active",
           )
           .eq("is_reference_capital", false)
           .order("name", { ascending: true }),
@@ -594,10 +599,15 @@ export function SalesList() {
     const checkRegister = async () => {
       const { data } = await supabase
         .from("cash_registers")
-        .select("id")
+        .select("id, register_date, opened_at")
         .eq("status", "open")
+        .order("opened_at", { ascending: false })
+        .limit(1)
         .maybeSingle();
       setIsRegisterOpen(!!data);
+      setCurrentOpenRegister(
+        data?.register_date === toDateKeyAR(new Date()) ? data : null,
+      );
     };
     checkRegister();
   }, []);
@@ -817,16 +827,59 @@ export function SalesList() {
       toast.error("Esta venta ya fue cancelada. No se puede anular.");
       return;
     }
-    setCancelingS(sale);
-    setCancelReason("");
-    setDeleteCanjeUnit(true);
-    if (sale.sale_type === "canje") {
-      const units = await fetchCanjeReceivedUnits(sale.sale_id);
-      setCanjeReceivedUnits(units);
-    } else {
-      setCanjeReceivedUnits([]);
+
+    try {
+      const [
+        { data: payments, error: paymentsError },
+        { data: register, error: registerError },
+        { data: accountRows, error: accountsError },
+      ] = await Promise.all([
+        supabase
+          .from("sale_payments")
+          .select("id, method, amount_ars, amount_usd, account_id, payment_method_id")
+          .eq("sale_id", sale.sale_id)
+          .order("id", { ascending: true }),
+        supabase
+          .from("cash_registers")
+          .select("id, register_date")
+          .eq("status", "open")
+          .eq("register_date", toDateKeyAR(new Date()))
+          .order("opened_at", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        supabase
+          .from("accounts")
+          .select(
+            "id, name, currency, is_reference_capital, is_efectivo, is_caja_virtual, active",
+          )
+          .eq("is_reference_capital", false)
+          .order("name", { ascending: true }),
+      ]);
+
+      if (paymentsError) throw paymentsError;
+      if (registerError) throw registerError;
+      if (accountsError) throw accountsError;
+
+      setCancelingS(sale);
+      setCancelReason("");
+      setDeleteCanjeUnit(true);
+      setCancelSalePayments(payments || []);
+      setCancelRefundLines([]);
+      setRefundDecisionComplete(false);
+      setCurrentOpenRegister(register || null);
+      if (sale.sale_type === "canje") {
+        const units = await fetchCanjeReceivedUnits(sale.sale_id);
+        setCanjeReceivedUnits(units);
+      } else {
+        setCanjeReceivedUnits([]);
+      }
+      setAccounts(accountRows || []);
+      setCancelOpen(true);
+    } catch (error) {
+      toast.error("No se pudieron cargar los pagos para anular la venta", {
+        description: error?.message,
+      });
     }
-    setCancelOpen(true);
   };
 
   const closeCancelDialog = () => {
@@ -839,6 +892,9 @@ export function SalesList() {
     setCancelReason("");
     setCanjeReceivedUnits([]);
     setDeleteCanjeUnit(true);
+    setCancelSalePayments([]);
+    setCancelRefundLines([]);
+    setRefundDecisionComplete(false);
   };
 
   const startConfirmCancelSale = async (sale) => {
@@ -902,24 +958,50 @@ export function SalesList() {
     setSelectedBucket("available");
     setCanjeReceivedUnits([]);
     setDeleteCanjeUnit(true);
+    setCancelSalePayments([]);
+    setCancelRefundLines([]);
+    setRefundDecisionComplete(false);
     transitioningToBucketRef.current = false;
   };
 
   const completeCancelSale = async () => {
     if (!cancelingSale) return;
 
+    if (!refundDecisionComplete) {
+      toast.error("Elegí el destino o confirmá que no hubo reintegro para cada pago");
+      return;
+    }
+
+    const invalidRefund = cancelRefundLines.find(
+      (line) =>
+        !Number.isFinite(Number(line.amount)) ||
+        Number(line.amount) <= 0 ||
+        !line.account_id ||
+        (line.source === "cash" && !currentOpenRegister?.id),
+    );
+    if (invalidRefund) {
+      toast.error("Completá una cuenta y un monto válido para cada reintegro");
+      return;
+    }
+
     try {
       setCancelingProcess(true);
-      const { error } = await supabase.rpc("void_sale", {
+      const { error } = await supabase.rpc("void_sale_with_refunds", {
         p_sale_id: cancelingSale.sale_id,
         p_reason: cancelReason,
         p_bucket: selectedBucket,
         p_delete_canje_unit: deleteCanjeUnit,
+        p_refund_lines: cancelRefundLines,
+        p_cash_register_id: currentOpenRegister?.id || null,
       });
 
       if (error) throw error;
 
-      toast.success("Venta anulada correctamente");
+      toast.success(
+        cancelRefundLines.length
+          ? "Venta anulada y reintegros registrados"
+          : "Venta anulada sin movimiento de reintegro",
+      );
       window.dispatchEvent(new Event("sale-cancelled"));
       closeBucketDialog();
       setCancelingS(null);
@@ -2549,7 +2631,7 @@ export function SalesList() {
           if (!open) closeBucketDialog();
         }}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Destino del stock devuelto</DialogTitle>
           </DialogHeader>
@@ -2601,6 +2683,15 @@ export function SalesList() {
               </label>
             </div>
 
+            <SaleRefundEditor
+              key={cancelingSale?.sale_id}
+              payments={cancelSalePayments}
+              accounts={accounts}
+              currentRegister={currentOpenRegister}
+              onChange={setCancelRefundLines}
+              onValidityChange={setRefundDecisionComplete}
+            />
+
             {canjeReceivedUnits.length > 0 && (
               <div className="space-y-2 p-3 border rounded-lg bg-purple-50 dark:bg-purple-950/30">
                 <p className="text-sm font-medium text-purple-700 dark:text-purple-300">
@@ -2631,7 +2722,7 @@ export function SalesList() {
             <Button
               variant="destructive"
               onClick={completeCancelSale}
-              disabled={cancelingProcess}
+              disabled={cancelingProcess || !refundDecisionComplete}
             >
               {cancelingProcess ? "Anulando..." : "Confirmar anulación"}
             </Button>

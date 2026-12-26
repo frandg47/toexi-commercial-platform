@@ -175,7 +175,7 @@ export function useCashRegister(userId) {
 
       if (!accounts?.length) {
         setEfectivoAccounts([]);
-        return;
+        return [];
       }
 
       const movements = await fetchAllSupabaseRows((from, to) =>
@@ -187,12 +187,15 @@ export function useCashRegister(userId) {
           .range(from, to),
       );
 
-      setEfectivoAccounts(calculateAccountBalances(accounts, movements));
+      const balances = calculateAccountBalances(accounts, movements);
+      setEfectivoAccounts(balances);
+      return balances;
     } catch (err) {
       console.error("Error loading efectivo accounts:", err);
       toast.error("No se pudieron actualizar las cuentas de efectivo", {
         description: err.message,
       });
+      return null;
     }
   }, []);
 
@@ -374,7 +377,12 @@ export function useCashRegister(userId) {
     if (!userId) return null;
     setLoading(true);
     try {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Argentina/Buenos_Aires",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
 
       // Buscar caja abierta de HOY
       const { data: todayData, error: todayError } = await supabase
@@ -486,7 +494,7 @@ export function useCashRegister(userId) {
           amounts = [{ currency: "ARS", amount: Number(closedAmounts) || 0 }];
         }
 
-        const { error } = await supabase.rpc("close_cash_register", {
+        const { error } = await supabase.rpc("close_cash_register_atomic", {
           p_register_id: currentRegister.id,
           p_closed_amounts: amounts,
           p_notes: notes,
@@ -513,6 +521,12 @@ export function useCashRegister(userId) {
             .maybeSingle(),
         ]);
 
+        await Promise.all([
+          loadAccountMovements(currentRegister.id),
+          loadEfectivoAccounts(),
+          loadAllAccounts(),
+        ]);
+
         const enrichedRegister = { ...updated, users: user || null };
         setCurrentRegister(enrichedRegister);
         setMovements(closedMovements || []);
@@ -524,7 +538,12 @@ export function useCashRegister(userId) {
         setLoading(false);
       }
     },
-    [currentRegister]
+    [
+      currentRegister,
+      loadAccountMovements,
+      loadEfectivoAccounts,
+      loadAllAccounts,
+    ]
   );
 
   const registerMovement = useCallback(
@@ -736,7 +755,15 @@ export function useCashRegister(userId) {
         setLoading(false);
       }
     },
-    [currentRegister, loadMovements, loadPendingSales, virtualAccounts, loadEfectivoAccounts, loadVirtualAccounts]
+    [
+      currentRegister,
+      loadMovements,
+      loadPendingSales,
+      loadPendingDeposits,
+      virtualAccounts,
+      loadEfectivoAccounts,
+      loadVirtualAccounts,
+    ]
   );
 
   const payoutPendingSale = useCallback(
@@ -895,13 +922,19 @@ export function useCashRegister(userId) {
           amounts = [{ currency: "ARS", amount: Number(closedAmounts) || 0 }];
         }
 
-        const { error } = await supabase.rpc("close_cash_register", {
+        const { error } = await supabase.rpc("close_cash_register_atomic", {
           p_register_id: staleOpenRegister.id,
           p_closed_amounts: amounts,
           p_notes: notes,
         });
 
         if (error) throw error;
+
+        await Promise.all([
+          loadAccountMovements(staleOpenRegister.id),
+          loadEfectivoAccounts(),
+          loadAllAccounts(),
+        ]);
 
         setStaleOpenRegister(null);
         setMovements([]);
@@ -914,7 +947,13 @@ export function useCashRegister(userId) {
         setLoading(false);
       }
     },
-    [staleOpenRegister, loadHistory]
+    [
+      staleOpenRegister,
+      loadHistory,
+      loadAccountMovements,
+      loadEfectivoAccounts,
+      loadAllAccounts,
+    ]
   );
 
   const getBalance = useCallback(() => {

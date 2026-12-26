@@ -45,6 +45,7 @@ import CashRegisterMovements from "@/components/cash-register/CashRegisterMoveme
 import DialogOpenCashRegister from "@/components/cash-register/DialogOpenCashRegister";
 import DialogCloseCashRegister from "@/components/cash-register/DialogCloseCashRegister";
 import DialogRegisterMovement from "@/components/cash-register/DialogRegisterMovement";
+import SaleRefundEditor from "@/components/SaleRefundEditor";
 import PendingSalesSection from "@/components/cash-register/PendingSalesSection";
 import PendingDepositsSection from "@/components/cash-register/PendingDepositsSection";
 
@@ -128,6 +129,10 @@ export default function CashRegisterPage() {
   const [voidSaleReason, setVoidSaleReason] = useState("");
   const [voidSaleBucket, setVoidSaleBucket] = useState("available");
   const [voidSaleLoading, setVoidSaleLoading] = useState(false);
+  const [voidSalePayments, setVoidSalePayments] = useState([]);
+  const [voidRefundLines, setVoidRefundLines] = useState([]);
+  const [voidRefundDecisionComplete, setVoidRefundDecisionComplete] = useState(false);
+  const [voidSaleAccounts, setVoidSaleAccounts] = useState([]);
 
   // Load on mount
   useEffect(() => {
@@ -291,11 +296,42 @@ export default function CashRegisterPage() {
     return result;
   };
 
-  const openVoidSale = (saleId) => {
-    setVoidSaleId(saleId);
-    setVoidSaleReason("");
-    setVoidSaleBucket("available");
-    setVoidSaleOpen(true);
+  const openVoidSale = async (saleId) => {
+    try {
+      const [
+        { data: payments, error: paymentsError },
+        { data: accountRows, error: accountsError },
+      ] = await Promise.all([
+        supabase
+          .from("sale_payments")
+          .select("id, method, amount_ars, amount_usd, account_id, payment_method_id")
+          .eq("sale_id", saleId)
+          .order("id", { ascending: true }),
+        supabase
+          .from("accounts")
+          .select(
+            "id, name, currency, is_reference_capital, is_efectivo, is_caja_virtual, active",
+          )
+          .eq("is_reference_capital", false)
+          .order("name", { ascending: true }),
+      ]);
+
+      if (paymentsError) throw paymentsError;
+      if (accountsError) throw accountsError;
+
+      setVoidSaleId(saleId);
+      setVoidSaleReason("");
+      setVoidSaleBucket("available");
+      setVoidSalePayments(payments || []);
+      setVoidRefundLines([]);
+      setVoidRefundDecisionComplete(false);
+      setVoidSaleAccounts(accountRows || []);
+      setVoidSaleOpen(true);
+    } catch (error) {
+      toast.error("No se pudieron cargar los pagos para anular la venta", {
+        description: error?.message,
+      });
+    }
   };
 
   const handleVoidSale = async () => {
@@ -304,19 +340,45 @@ export default function CashRegisterPage() {
       return;
     }
 
+    if (!voidRefundDecisionComplete) {
+      toast.error("Elegí el destino o confirmá que no hubo reintegro para cada pago");
+      return;
+    }
+
+    const invalidRefund = voidRefundLines.find(
+      (line) =>
+        !Number.isFinite(Number(line.amount)) ||
+        Number(line.amount) <= 0 ||
+        !line.account_id ||
+        (line.source === "cash" && !currentRegister?.id),
+    );
+    if (invalidRefund) {
+      toast.error("Completá una cuenta y un monto válido para cada reintegro");
+      return;
+    }
+
     setVoidSaleLoading(true);
     try {
-      const { error } = await supabase.rpc("void_sale", {
+      const { error } = await supabase.rpc("void_sale_with_refunds", {
         p_sale_id: voidSaleId,
         p_reason: voidSaleReason.trim(),
         p_bucket: voidSaleBucket,
         p_delete_canje_unit: false,
+        p_refund_lines: voidRefundLines,
+        p_cash_register_id: currentRegister?.id || null,
       });
       if (error) throw error;
 
-      toast.success("Venta anulada correctamente");
+      toast.success(
+        voidRefundLines.length
+          ? "Venta anulada y reintegros registrados"
+          : "Venta anulada sin movimiento de reintegro",
+      );
       setVoidSaleOpen(false);
       setVoidSaleId(null);
+      setVoidSalePayments([]);
+      setVoidRefundLines([]);
+      setVoidRefundDecisionComplete(false);
       await checkOpenRegister();
       await loadEfectivoAccounts();
       await loadVirtualAccounts();
@@ -326,58 +388,6 @@ export default function CashRegisterPage() {
     } finally {
       setVoidSaleLoading(false);
     }
-  };
-
-  const handleSyncEfectivo = async (countedAmounts, registerId = null) => {
-    const targetRegisterId = registerId || currentRegister?.id;
-    if (!targetRegisterId) return { ok: false, error: "No hay registro" };
-
-    // El conteo físico solo puede ajustar cuentas de efectivo.
-    // Las cuentas virtuales se actualizan únicamente con sus operaciones reales.
-    const cashAccounts = efectivoAccounts.filter((account) => account.is_efectivo);
-    if (cashAccounts.length === 0) return { ok: true };
-
-    const movementsToInsert = [];
-
-    // The account ledger is the source of truth for the physical cash balance.
-    for (const acc of cashAccounts) {
-      const expectedBalance = Number(acc.current_balance || 0);
-
-      // Get counted amount for this currency
-      const counted = countedAmounts.find((a) => a.currency === acc.currency);
-      const countedAmount = counted ? Number(counted.amount || 0) : 0;
-
-      // Calculate difference
-      const diff = countedAmount - expectedBalance;
-
-      if (Math.abs(diff) < 0.001) continue;
-
-      movementsToInsert.push({
-        account_id: acc.id,
-        type: diff > 0 ? "income" : "expense",
-        amount: Math.abs(diff),
-        currency: acc.currency,
-        notes: "Sincronización de cierre de caja",
-        related_table: "cash_register",
-        related_id: targetRegisterId,
-      });
-    }
-
-    if (movementsToInsert.length === 0) return { ok: true };
-
-    const { error } = await supabase
-      .from("account_movements")
-      .insert(movementsToInsert);
-    if (error) {
-      console.error("Error syncing caja accounts:", error);
-      return { ok: false, error: error.message };
-    }
-
-    // Reload accounts to reflect updated balances
-    await loadEfectivoAccounts();
-    await loadAllAccounts();
-
-    return { ok: true };
   };
 
   const userInitials = [profile?.name, profile?.last_name];
@@ -467,7 +477,7 @@ export default function CashRegisterPage() {
         balance={balance}
         disabled={!!otherUserOpenRegister}
         disabledReason={otherUserOpenRegister ? "Caja abierta por otro usuario" : undefined}
-        onOpen={() => {
+        onOpen={async () => {
           if (staleOpenRegister) {
             toast.error(
               "Tenés una caja abierta de otro día. Cerrala antes de abrir una nueva.",
@@ -481,6 +491,8 @@ export default function CashRegisterPage() {
             );
             return;
           }
+          const balances = await loadEfectivoAccounts();
+          if (balances === null) return;
           setOpenDialogOpen(true);
         }}
         onClick={() => {
@@ -777,7 +789,6 @@ export default function CashRegisterPage() {
           exchangeRate={exchangeRate}
           usdtRate={usdtRate}
           accountMovements={accountMovements}
-          onSyncEfectivo={handleSyncEfectivo}
           efectivoAccounts={efectivoAccounts}
         />
       )}
@@ -802,7 +813,6 @@ export default function CashRegisterPage() {
         exchangeRate={exchangeRate}
         usdtRate={usdtRate}
         accountMovements={accountMovements}
-        onSyncEfectivo={handleSyncEfectivo}
         efectivoAccounts={efectivoAccounts}
       />
 
@@ -844,8 +854,19 @@ export default function CashRegisterPage() {
         </DialogContent>
       </Dialog>
 
-      <Dialog open={voidSaleOpen} onOpenChange={setVoidSaleOpen}>
-        <DialogContent className="sm:max-w-md">
+      <Dialog
+        open={voidSaleOpen}
+        onOpenChange={(open) => {
+          if (voidSaleLoading) return;
+          setVoidSaleOpen(open);
+          if (!open) {
+            setVoidSalePayments([]);
+            setVoidRefundLines([]);
+            setVoidRefundDecisionComplete(false);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl max-h-[85vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Anular venta #{voidSaleId}</DialogTitle>
           </DialogHeader>
@@ -871,11 +892,24 @@ export default function CashRegisterPage() {
                 rows={3}
               />
             </div>
+            <SaleRefundEditor
+              key={voidSaleId}
+              payments={voidSalePayments}
+              accounts={voidSaleAccounts}
+              currentRegister={currentRegister}
+              onChange={setVoidRefundLines}
+              onValidityChange={setVoidRefundDecisionComplete}
+            />
           </div>
           <DialogFooter>
             <Button
               variant="outline"
-              onClick={() => setVoidSaleOpen(false)}
+              onClick={() => {
+                setVoidSaleOpen(false);
+                setVoidSalePayments([]);
+                setVoidRefundLines([]);
+                setVoidRefundDecisionComplete(false);
+              }}
               disabled={voidSaleLoading}
             >
               Cancelar
@@ -883,7 +917,7 @@ export default function CashRegisterPage() {
             <Button
               variant="destructive"
               onClick={handleVoidSale}
-              disabled={voidSaleLoading}
+              disabled={voidSaleLoading || !voidRefundDecisionComplete || !voidSaleReason.trim()}
             >
               {voidSaleLoading ? "Anulando..." : "Anular venta"}
             </Button>
